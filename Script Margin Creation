@@ -1,0 +1,162 @@
+// import libraries and set the variables 
+import org.locationtech.jts.geom.Geometry
+import qupath.lib.common.GeneralTools
+import qupath.lib.objects.PathObject
+import qupath.lib.objects.PathObjects
+import qupath.lib.roi.GeometryTools
+import qupath.lib.roi.ROIs
+import static qupath.lib.gui.scripting.QPEx.*
+
+// How much to expand each region
+double expandMarginMicrons = 500
+
+// Define the colors
+def colorInvasiveMargin = getColorRGB(0, 0, 200)
+def colorTumorCenter = getColorRGB(0, 200, 0)
+def colorHealthyTissue = getColorRGB(200, 0, 0)
+
+// Lock annotations
+def lockAnnotations = true
+
+// Extract the main info we need
+def imageData = getCurrentImageData()
+def hierarchy = imageData.getHierarchy()
+def server = imageData.getServer()
+
+// We need the pixel size
+def cal = server.getPixelCalibration()
+if (!cal.hasPixelSizeMicrons()) {
+  print 'We need the pixel size information here!'
+  return
+}
+if (!GeneralTools.almostTheSame(cal.getPixelWidthMicrons(), cal.getPixelHeightMicrons(), 0.0001)) {
+  print 'Warning! The pixel width & height are different; the average of both will be used'
+}
+
+// Get annotation & detections
+hierarchy = getCurrentHierarchy()
+annotation = getAnnotationObjects().findAll{it.getPathClass() == getPathClass("Tumor")}
+hierarchy.getSelectionModel().setSelectedObject(annotation)
+
+def annotations = getAnnotationObjects()
+def selected = getSelectedObject()
+if (selected == null || !selected.isAnnotation()) {
+  print 'Please select an annotation object!'
+  return
+}
+
+// We need one selected annotation as a starting point; if we have other annotations, they will constrain the output
+annotations.remove(selected)
+
+// Extract the ROI & plane
+def roiOriginal = selected.getROI()
+def plane = roiOriginal.getImagePlane()
+
+// Calculate how much to expand
+double expandPixels = expandMarginMicrons / cal.getAveragedPixelSizeMicrons()
+def areaTumor = roiOriginal.getGeometry()
+
+// Get the Tumor Center
+selectObjectsByClassification("Tumor")
+classifySelected('Tumor Center')
+runPlugin('qupath.lib.plugins.objects.DilateAnnotationPlugin', '{"radiusMicrons": -500.0,  "lineCap": "Round",  "removeInterior": false,  "constrainToParent": true}');
+classifySelected('Tumor')
+
+// Get the Invasive Margin
+classifySelected('Invasive Margin')
+runPlugin('qupath.lib.plugins.objects.DilateAnnotationPlugin', '{"radiusMicrons": 500.0,  "lineCap": "Round",  "removeInterior": false,  "constrainToParent": true}');
+classifySelected('Tumor')
+
+//Substract Tumor Center from Invasive Margin
+selectObjectsByClassification("Tumor Center")
+duplicateSelectedAnnotations()
+classifySelected('Tumor Center 2')
+import qupath.lib.gui.commands.Commands;
+import qupath.lib.roi.RoiTools.CombineOp;
+selectObjectsByClassification("Tumor Center 2", "Invasive Margin")
+Commands.combineSelectedAnnotations(getCurrentImageData(), CombineOp.SUBTRACT);
+
+// Intercept Invasive Margin with Tissue
+selectObjectsByClassification("Tissue")
+duplicateSelectedAnnotations()
+classifySelected('Tissue 2')
+import qupath.lib.gui.commands.Commands;
+import qupath.lib.roi.RoiTools.CombineOp;
+selectObjectsByClassification("Tissue 2", "Invasive Margin")
+Commands.combineSelectedAnnotations(getCurrentImageData(), CombineOp.INTERSECT);
+
+// Create Healthy Tissue
+selectObjectsByClassification("Tissue")
+duplicateSelectedAnnotations()
+classifySelected('Tissue 2')
+selectObjectsByClassification("Tumor Center")
+duplicateSelectedAnnotations()
+classifySelected('Tumor Center 2')
+selectObjectsByClassification("Invasive Margin")
+duplicateSelectedAnnotations()
+classifySelected('Invasive Margin 2')
+selectObjectsByClassification("Tumor Center 2","Invasive Margin 2")
+mergeSelectedAnnotations()
+classifySelected('Merged')
+import qupath.lib.gui.commands.Commands;
+import qupath.lib.roi.RoiTools.CombineOp;
+selectObjectsByClassification("Merged","Tissue 2")
+Commands.combineSelectedAnnotations(getCurrentImageData(), CombineOp.SUBTRACT);
+selectObjectsByClassification("Tissue 2")
+classifySelected('Healthy Tissue')
+
+// Set deconvolution : 
+setColorDeconvolutionStains('{"Name" : "H-DAB modified", "Stain 1" : "Hematoxylin", "Values 1" : "0.65945 0.63746 0.40059", "Stain 2" : "DAB", "Values 2" : "0.20214 0.77929 0.58257", "Stain 3" : "Residual", "Values 3" : "0.34176 0.47173 0.81077", "Background" : "191 190 195"}')
+
+// Simplify shape : 
+import org.locationtech.jts.geom.Geometry
+import qupath.lib.common.GeneralTools
+import qupath.lib.objects.PathObject
+import qupath.lib.objects.PathObjects
+import qupath.lib.roi.GeometryTools
+import qupath.lib.roi.ROIs
+import static qupath.lib.gui.scripting.QPEx.*
+import qupath.lib.roi.ShapeSimplifier
+getAnnotationObjects().each { it.setLocked(false)}
+fireHierarchyUpdate()
+
+selectObjectsByClassification("Healthy Tissue")
+double altitudeThreshold = 500
+def pathObjects = getSelectedObjects().findAll { it.isAnnotation() }
+    pathObjects.each {
+        def roi = ShapeSimplifier.simplifyShape(it.getROI(), altitudeThreshold)
+        it.setROI(roi)
+    }
+    fireHierarchyUpdate()
+ selectObjectsByClassification("Tumor Center")
+def pathObjects2 = getSelectedObjects().findAll { it.isAnnotation() }
+    pathObjects2.each {
+        def roi = ShapeSimplifier.simplifyShape(it.getROI(), altitudeThreshold)
+        it.setROI(roi)
+    }
+    fireHierarchyUpdate()   
+ selectObjectsByClassification("Invasive Margin")
+def pathObjects3 = getSelectedObjects().findAll { it.isAnnotation() }
+    pathObjects3.each {
+        def roi = ShapeSimplifier.simplifyShape(it.getROI(), altitudeThreshold)
+        it.setROI(roi)
+    }
+    fireHierarchyUpdate()   
+getAnnotationObjects().each { it.setLocked(true)}
+fireHierarchyUpdate()
+
+// Lock annotations
+getAnnotationObjects().each { it.setLocked(true)}
+fireHierarchyUpdate()
+
+// Cells detection
+selectObjectsByClassification("Healthy Tissue") 
+setColorDeconvolutionStains('{"Name" : "H-DAB modified", "Stain 1" : "Hematoxylin", "Values 1" : "0.704 0.636 0.317, "Stain 2" : "DAB", "Values 2" : "0.139 0.765 0.629", "Stain 3" : "Residual", "Values 3" : "0.168 0.487 0.857", "Background" : "121 120 127"}')
+
+runPlugin('qupath.imagej.detect.cells.PositiveCellDetection', '{"detectionImageBrightfield":"Optical density sum","requestedPixelSizeMicrons":0.5,"backgroundRadiusMicrons":10.0,"backgroundByReconstruction":true,"medianRadiusMicrons":1.5,"sigmaMicrons":2,"minAreaMicrons":10.0,"maxAreaMicrons":200.0,"threshold":0.08,"maxBackground":0.5,"watershedPostProcess":true,"excludeDAB":false,"cellExpansionMicrons":1.5,"includeNuclei":true,"smoothBoundaries":true,"makeMeasurements":true,"thresholdCompartment":"Cell: DAB OD mean","thresholdPositive1":0.2,"thresholdPositive2":0.4,"thresholdPositive3":0.6000000000000001,"singleThreshold":true}')
+
+selectObjectsByClassification("Invasive Margin")
+runPlugin('qupath.imagej.detect.cells.PositiveCellDetection', '{"detectionImageBrightfield":"Optical density sum","requestedPixelSizeMicrons":0.5,"backgroundRadiusMicrons":10.0,"backgroundByReconstruction":true,"medianRadiusMicrons":1.5,"sigmaMicrons":2,"minAreaMicrons":10.0,"maxAreaMicrons":200.0,"threshold":0.08,"maxBackground":0.5,"watershedPostProcess":true,"excludeDAB":false,"cellExpansionMicrons":1.5,"includeNuclei":true,"smoothBoundaries":true,"makeMeasurements":true,"thresholdCompartment":"Cell: DAB OD mean","thresholdPositive1":0.2,"thresholdPositive2":0.4,"thresholdPositive3":0.6000000000000001,"singleThreshold":true}')
+
+selectObjectsByClassification("Tumor Center")
+runPlugin('qupath.imagej.detect.cells.PositiveCellDetection', '{"detectionImageBrightfield":"Optical density sum","requestedPixelSizeMicrons":0.5,"backgroundRadiusMicrons":10.0,"backgroundByReconstruction":true,"medianRadiusMicrons":1.5,"sigmaMicrons":2,"minAreaMicrons":10.0,"maxAreaMicrons":200.0,"threshold":0.08,"maxBackground":0.5,"watershedPostProcess":true,"excludeDAB":false,"cellExpansionMicrons":1.5,"includeNuclei":true,"smoothBoundaries":true,"makeMeasurements":true,"thresholdCompartment":"Cell: DAB OD mean","thresholdPositive1":0.2,"thresholdPositive2":0.4,"thresholdPositive3":0.6000000000000001,"singleThreshold":true}')
